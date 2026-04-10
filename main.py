@@ -5,123 +5,157 @@ import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
+from openai import OpenAI
 
 from src.agent import KnowledgeBaseAgent
-from src.embeddings import (
-    EMBEDDING_PROVIDER_ENV,
-    LOCAL_EMBEDDING_MODEL,
-    OPENAI_EMBEDDING_MODEL,
-    LocalEmbedder,
-    OpenAIEmbedder,
-    _mock_embed,
-)
+from src.embeddings import OPENAI_EMBEDDING_MODEL, OpenAIEmbedder
 from src.models import Document
 from src.store import EmbeddingStore
 
 SAMPLE_FILES = [
-    "data/python_intro.txt",
-    "data/vector_store_notes.md",
-    "data/rag_system_design.md",
-    "data/customer_support_playbook.txt",
-    "data/chunking_experiment_report.md",
-    "data/vi_retrieval_notes.md",
+    "data/ba-melania-bac-bo-co-lien-he-voi-ty-phu-au-dam-epstein.md",
+    "data/FBI-bat-nguoi.md",
+    "data/hunterBiden.md",
+    "data/Iran.md",
+    "data/khoanh-khac-mai-vom-nha-thi-dau-olympic-boc-chay.md",
+    "data/netanyahu.txt",
+    "data/Quan-chuc-Iran-Bac-bo-uranium.md",
+    "data/thach-thuc-mo-lai-eo-bien-hormuz.md",
+    "data/tinh-nang-uav-hon-200-trieu-usd-cua-my-mat-tich-gan-iran.md",
+    "data/ukraine.txt",
 ]
+
+load_dotenv()
+
+api_key = os.getenv("OPENAI_API_KEY")
+if not api_key:
+    raise ValueError(
+        "Missing OPENAI_API_KEY. Put it in your .env file."
+    )
+
+client = OpenAI(api_key=api_key)
 
 
 def load_documents_from_files(file_paths: list[str]) -> list[Document]:
-    """Load documents from file paths for the manual demo."""
-    allowed_extensions = {".md", ".txt"}
     documents: list[Document] = []
+    allowed_extensions = {".md", ".txt"}
 
     for raw_path in file_paths:
         path = Path(raw_path)
 
-        if path.suffix.lower() not in allowed_extensions:
-            print(f"Skipping unsupported file type: {path} (allowed: .md, .txt)")
-            continue
-
-        if not path.exists() or not path.is_file():
+        if not path.exists():
             print(f"Skipping missing file: {path}")
             continue
 
+        if path.suffix.lower() not in allowed_extensions:
+            print(f"Skipping unsupported file type: {path}")
+            continue
+
         content = path.read_text(encoding="utf-8")
+
         documents.append(
             Document(
                 id=path.stem,
                 content=content,
-                metadata={"source": str(path), "extension": path.suffix.lower()},
+                metadata={
+                    "source": str(path),
+                    "extension": path.suffix.lower(),
+                },
             )
         )
 
     return documents
 
 
-def demo_llm(prompt: str) -> str:
-    """A simple mock LLM for manual RAG testing."""
-    preview = prompt[:400].replace("\n", " ")
-    return f"[DEMO LLM] Generated answer from prompt preview: {preview}..."
+def llm_answer(prompt: str) -> str:
+    response = client.chat.completions.create(
+        model="gpt-4.1-mini",
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You are a helpful assistant. "
+                    "Only answer using the provided context. "
+                    "If the answer is not in the context, say you do not know."
+                ),
+            },
+            {
+                "role": "user",
+                "content": prompt,
+            },
+        ],
+        temperature=0.2,
+        max_tokens=500,
+    )
+
+    return response.choices[0].message.content or ""
 
 
-def run_manual_demo(question: str | None = None, sample_files: list[str] | None = None) -> int:
-    files = sample_files or SAMPLE_FILES
+def run_manual_demo(question: str | None = None) -> int:
     query = question or "Summarize the key information from the loaded files."
 
-    print("=== Manual File Test ===")
-    print("Accepted file types: .md, .txt")
-    print("Input file list:")
-    for file_path in files:
-        print(f"  - {file_path}")
+    print("=== Loading Documents ===")
+    docs = load_documents_from_files(SAMPLE_FILES)
 
-    docs = load_documents_from_files(files)
     if not docs:
-        print("\nNo valid input files were loaded.")
-        print("Create files matching the sample paths above, then rerun:")
-        print("  python3 main.py")
+        print("No valid files found.")
         return 1
 
-    print(f"\nLoaded {len(docs)} documents")
+    print(f"Loaded {len(docs)} documents")
     for doc in docs:
-        print(f"  - {doc.id}: {doc.metadata['source']}")
+        print(f" - {doc.id}: {doc.metadata['source']}")
 
-    load_dotenv(override=False)
-    provider = os.getenv(EMBEDDING_PROVIDER_ENV, "mock").strip().lower()
-    if provider == "local":
-        try:
-            embedder = LocalEmbedder(model_name=os.getenv("LOCAL_EMBEDDING_MODEL", LOCAL_EMBEDDING_MODEL))
-        except Exception:
-            embedder = _mock_embed
-    elif provider == "openai":
-        try:
-            embedder = OpenAIEmbedder(model_name=os.getenv("OPENAI_EMBEDDING_MODEL", OPENAI_EMBEDDING_MODEL))
-        except Exception:
-            embedder = _mock_embed
-    else:
-        embedder = _mock_embed
+    embedding_model = os.getenv(
+        "OPENAI_EMBEDDING_MODEL",
+        OPENAI_EMBEDDING_MODEL,
+    )
 
-    print(f"\nEmbedding backend: {getattr(embedder, '_backend_name', embedder.__class__.__name__)}")
+    print(f"\nUsing embedding model: {embedding_model}")
 
-    store = EmbeddingStore(collection_name="manual_test_store", embedding_fn=embedder)
+    embedder = OpenAIEmbedder(model_name=embedding_model)
+
+    store = EmbeddingStore(
+        collection_name="manual_test_store",
+        embedding_fn=embedder,
+    )
+
     store.add_documents(docs)
 
-    print(f"\nStored {store.get_collection_size()} documents in EmbeddingStore")
-    print("\n=== EmbeddingStore Search Test ===")
-    print(f"Query: {query}")
-    search_results = store.search(query, top_k=3)
-    for index, result in enumerate(search_results, start=1):
-        print(f"{index}. score={result['score']:.3f} source={result['metadata'].get('source')}")
-        print(f"   content preview: {result['content'][:120].replace(chr(10), ' ')}...")
+    print(f"Stored {store.get_collection_size()} documents")
 
-    print("\n=== KnowledgeBaseAgent Test ===")
-    agent = KnowledgeBaseAgent(store=store, llm_fn=demo_llm)
-    print(f"Question: {query}")
-    print("Agent answer:")
-    print(agent.answer(query, top_k=3))
+    print("\n=== Search Results ===")
+    print(f"Query: {query}")
+
+    results = store.search(query, top_k=3)
+
+    for i, result in enumerate(results, start=1):
+        source = result["metadata"].get("source", "unknown")
+        preview = result["content"][:150].replace("\n", " ")
+
+        print(f"{i}. score={result['score']:.3f}")
+        print(f"   source: {source}")
+        print(f"   preview: {preview}...")
+        print()
+
+    print("=== Agent Answer ===")
+
+    agent = KnowledgeBaseAgent(
+        store=store,
+        llm_fn=llm_answer,
+    )
+
+    answer = agent.answer(query, top_k=3)
+    print(answer)
+
     return 0
 
 
 def main() -> int:
-    question = " ".join(sys.argv[1:]).strip() if len(sys.argv) > 1 else None
-    return run_manual_demo(question=question)
+    question = " ".join(sys.argv[1:]).strip()
+    if not question:
+        question = None
+
+    return run_manual_demo(question)
 
 
 if __name__ == "__main__":
